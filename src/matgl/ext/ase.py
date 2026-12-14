@@ -51,6 +51,7 @@ if TYPE_CHECKING:
     from torch_geometric.data import Data
 
     from matgl.apps._pes import Potential
+    from matgl.ext.dispersion import DFTD3
 
 logger = logging.getLogger(__name__)
 
@@ -181,6 +182,7 @@ class PESCalculator(Calculator):
         use_voigt: bool = False,
         total_charge: torch.Tensor | None = None,
         ext_pot: torch.Tensor | None = None,
+        dispersion: DFTD3 | None = None,
         **kwargs,
     ):
         """Init PESCalculator with a Potential from matgl.
@@ -197,6 +199,7 @@ class PESCalculator(Calculator):
                 from Atoms.info or the sum of atoms.get_initial_charges().
             ext_pot (tensor): external potential applied to atoms, shape (Natoms,), consumed by
                 charge-conditioned potentials.
+            dispersion (DFTD3): Optional two-body DFT-D3(BJ) correction to the energy, forces and stress.
             **kwargs: Kwargs pass through to super().__init__().
         """
         super().__init__(**kwargs)
@@ -205,6 +208,9 @@ class PESCalculator(Calculator):
         self.compute_hessian = potential.calc_hessian
         self.compute_magmom = potential.calc_magmom
         self.compute_charge = potential.calc_charge
+        if dispersion is not None and self.compute_hessian:
+            raise ValueError("PESCalculator does not support Hessians with DFT-D3 dispersion.")
+        self.dispersion = dispersion
 
         # Handle stress unit conversion
         if stress_unit == "eV/A3":
@@ -261,18 +267,28 @@ class PESCalculator(Calculator):
         state_attr = self.state_attr if self.state_attr is not None else state_attr_default
         calc_result = self.potential(graph, lattice, state_attr, total_charge=self.total_charge, ext_pot=self.ext_pot)
         energy_val = calc_result[0].detach().cpu().numpy().item()
+        forces = calc_result[1].detach().cpu().numpy()
+        dispersion_stress = None
+        if self.dispersion is not None:
+            dispersion_energy, dispersion_forces, dispersion_stress = self.dispersion.calculate(
+                atoms, device=calc_result[0].device, compute_stress=self.compute_stress and self.potential.calc_forces
+            )
+            energy_val += dispersion_energy
+            if self.potential.calc_forces:
+                forces = forces + dispersion_forces
+
         self.results.update(
             energy=energy_val,
             free_energy=energy_val,
-            forces=calc_result[1].detach().cpu().numpy(),
+            forces=forces,
         )
         if self.compute_stress:
             stress_tensor = calc_result[2][0] if calc_result[2].dim() == 3 else calc_result[2]
-            stresses_np = (
-                full_3x3_to_voigt_6_stress(stress_tensor.detach().cpu().numpy())
-                if self.use_voigt
-                else stress_tensor.detach().cpu().numpy()
-            )
+            stresses_np = stress_tensor.detach().cpu().numpy()
+            if dispersion_stress is not None:
+                stresses_np = stresses_np + dispersion_stress / units.GPa
+            if self.use_voigt:
+                stresses_np = full_3x3_to_voigt_6_stress(stresses_np)
             self.results.update(stress=stresses_np * self.conversion_factor)
         if self.compute_hessian:
             self.results.update(hessian=calc_result[3].detach().cpu().numpy())

@@ -1,0 +1,211 @@
+"""Two-body DFT-D3(BJ) corrections for ASE calculations."""
+
+from __future__ import annotations
+
+import math
+from typing import TYPE_CHECKING, Literal
+
+import numpy as np
+import torch
+from ase import units
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+    from ase import Atoms
+    from nvalchemiops.torch.interactions.dispersion import D3Parameters, FourierD3Parameters
+
+
+class DFTD3:
+    """Add a standard or periodic particle-mesh DFT-D3(BJ) correction to a PESCalculator."""
+
+    def __init__(
+        self,
+        d3_params: D3Parameters | Mapping[str, torch.Tensor],
+        *,
+        a1: float,
+        a2: float,
+        s8: float,
+        cutoff: float,
+        s6: float = 1.0,
+        method: Literal["standard", "fourier"] = "standard",
+        smoothing_on: float | None = None,
+        mesh_spacing: float | None = None,
+        mesh_dimensions: tuple[int, int, int] | None = None,
+    ):
+        """Configure dispersion with functional-specific BJ damping parameters.
+
+        Args:
+            d3_params: ALCHEMI Toolkit-Ops D3Parameters or reference tensors keyed by
+                ``rcov``, ``r4r2``, ``c6ab`` and ``cn_ref``, in atomic units.
+            a1: Dimensionless BJ damping coefficient.
+            a2: BJ damping length in Bohr.
+            s8: C8 scaling factor.
+            cutoff: Neighbor radius in Å. In standard mode it applies to the dispersion
+                and coordination-number sums. In Fourier mode it applies only to
+                coordination numbers.
+            s6: C6 scaling factor.
+            method: Standard real-space D3 or Fourier D3 for fully periodic cells.
+            smoothing_on: Optional start of the standard D3 switching interval in Å.
+                The switch reaches zero at ``cutoff``. Requires ALCHEMI Toolkit-Ops 0.4.0 or newer.
+            mesh_spacing: Target Fourier mesh spacing in Å.
+            mesh_dimensions: Fixed Fourier mesh dimensions. Supply exactly one of
+                ``mesh_spacing`` and ``mesh_dimensions`` for Fourier D3.
+        """
+        if method not in ("standard", "fourier"):
+            raise ValueError("DFT-D3 method must be 'standard' or 'fourier'.")
+        if not math.isfinite(cutoff) or cutoff <= 0:
+            raise ValueError("DFT-D3 cutoff must be finite and positive.")
+        if not all(map(math.isfinite, (a1, a2, s6, s8))):
+            raise ValueError("DFT-D3 damping and scaling parameters must be finite.")
+        if method == "fourier":
+            if (mesh_spacing is None) == (mesh_dimensions is None):
+                raise ValueError("Fourier DFT-D3 requires exactly one of mesh_spacing and mesh_dimensions.")
+            if smoothing_on is not None:
+                raise ValueError("smoothing_on is only available for standard DFT-D3.")
+        elif mesh_spacing is not None or mesh_dimensions is not None:
+            raise ValueError("Mesh options are only available for Fourier DFT-D3.")
+        if mesh_spacing is not None and (not math.isfinite(mesh_spacing) or mesh_spacing <= 0):
+            raise ValueError("Fourier DFT-D3 mesh_spacing must be finite and positive.")
+        if smoothing_on is not None and not 0 <= smoothing_on < cutoff:
+            raise ValueError("DFT-D3 smoothing_on must be nonnegative and below the cutoff.")
+
+        try:
+            from nvalchemiops.torch.interactions.dispersion import D3Parameters, dftd3
+
+            from matgl.ext._alchmtk import _safe_nl
+        except ImportError as exc:
+            raise ImportError("DFT-D3 requires nvalchemi-toolkit-ops. Install MatGL with the 'ops' extra.") from exc
+
+        self._neighbor_list = _safe_nl
+        self._dftd3 = dftd3
+        if smoothing_on is not None:
+            from nvalchemiops import __version__ as ops_version
+            from packaging.version import Version
+
+            # Older kernels omitted the switching factor from the coordination-number force and virial.
+            if Version(ops_version) < Version("0.4.0"):
+                raise ImportError("Smoothed DFT-D3 requires nvalchemi-toolkit-ops >= 0.4.0.")
+        if method == "fourier":
+            try:
+                from nvalchemiops.torch.interactions.dispersion import FourierD3Parameters, fourier_dftd3
+            except ImportError as exc:
+                raise ImportError("Fourier DFT-D3 requires nvalchemi-toolkit-ops >= 0.5.0.") from exc
+            self._fourier_dftd3 = fourier_dftd3
+            self._fourier_parameter_type = FourierD3Parameters
+
+        params = (
+            d3_params
+            if isinstance(d3_params, D3Parameters)
+            else D3Parameters(
+                rcov=d3_params["rcov"], r4r2=d3_params["r4r2"], c6ab=d3_params["c6ab"], cn_ref=d3_params["cn_ref"]
+            )
+        )
+        self._params = params.to(device="cpu")
+        supported = (self._params.rcov > 0) & (self._params.r4r2 > 0)
+        supported &= torch.isfinite(self._params.rcov) & torch.isfinite(self._params.r4r2)
+        diagonal = self._params.c6ab.diagonal(dim1=0, dim2=1)
+        supported &= ((diagonal > 0) & torch.isfinite(diagonal)).any(dim=(0, 1))
+        self._elements = set(supported.nonzero().flatten().tolist()) - {0}
+        self._fourier_cache: tuple[tuple[int, ...], FourierD3Parameters] | None = None
+        self._damping = (a1, a2, s8)
+        self._s6 = s6
+        self._method = method
+        self._cutoff = cutoff
+        self._smoothing_on = 1e10 if smoothing_on is None else smoothing_on / units.Bohr
+        self._smoothing_off = 1e10 if smoothing_on is None else cutoff / units.Bohr
+        self._mesh_spacing = None if mesh_spacing is None else mesh_spacing / units.Bohr
+        self._mesh_dimensions = mesh_dimensions
+
+    def _fourier_parameters(self, species: tuple[int, ...], device: torch.device) -> FourierD3Parameters:
+        if self._fourier_cache is not None and self._fourier_cache[0] == species:
+            params = self._fourier_cache[1].to(device=device)
+        else:
+            tables = self._params
+            params = self._fourier_parameter_type.from_tables(
+                tables.rcov, tables.r4r2, tables.c6ab, tables.cn_ref, species=species, device=device
+            )
+        self._fourier_cache = (species, params)
+        return params
+
+    @torch.no_grad()
+    def calculate(
+        self, atoms: Atoms, *, device: torch.device, compute_stress: bool = False
+    ) -> tuple[float, np.ndarray, np.ndarray | None]:
+        """Return the correction energy in eV, forces in eV/Å and optional stress in eV/Å³."""
+        periodic = bool(atoms.pbc.any())
+        if self._method == "fourier" and not atoms.pbc.all():
+            raise ValueError("Fourier DFT-D3 requires periodic boundaries along all three axes.")
+        species = tuple(np.unique(atoms.numbers).tolist())
+        missing = set(species) - self._elements
+        if missing:
+            raise ValueError(f"DFT-D3 reference parameters are missing atomic numbers {sorted(missing)}.")
+        if not len(atoms):
+            return 0.0, np.zeros((0, 3)), None
+
+        # Warp runs on CPU and CUDA. Keep the ML potential's device when possible.
+        if device.type not in ("cpu", "cuda"):
+            device = torch.device("cpu")
+        positions = torch.as_tensor(atoms.positions, dtype=torch.float64, device=device)
+        numbers = torch.as_tensor(atoms.numbers, dtype=torch.int32, device=device)
+        cell = pbc = None
+        volume = None
+        if periodic:
+            volume = abs(float(np.linalg.det(atoms.cell.array)))
+            if not math.isfinite(volume) or volume <= 0:
+                raise ValueError("Periodic DFT-D3 requires a finite, nonzero cell volume.")
+            cell = torch.as_tensor(atoms.cell.array, dtype=torch.float64, device=device)
+            pbc = torch.as_tensor(atoms.pbc, device=device)
+
+        # The dispersion cutoff is independent of the ML potential's graph cutoff.
+        # Build in Å so the neighbor buffer uses the same density units as MatGL's other converters.
+        pairs, pointer, shifts, _ = self._neighbor_list(
+            positions=positions.float(), cutoff=self._cutoff, cell=None if cell is None else cell.float(), pbc=pbc
+        )
+        positions = positions / units.Bohr
+        cell = None if cell is None else cell.unsqueeze(0) / units.Bohr
+        cutoff = self._cutoff / units.Bohr
+        compute_virial = compute_stress and periodic
+
+        if self._method == "fourier":
+            assert cell is not None  # Fourier D3 already validated all three PBC flags.
+            fourier = self._fourier_dftd3(
+                positions,
+                numbers,
+                *self._damping,
+                s6=self._s6,
+                fourier_d3_params=self._fourier_parameters(species, device),
+                cutoff=cutoff,
+                cell=cell,
+                neighbor_list=pairs,
+                neighbor_ptr=pointer,
+                unit_shifts=shifts,
+                mesh_spacing=self._mesh_spacing,
+                mesh_dimensions=self._mesh_dimensions,
+                compute_virial=compute_virial,
+            )
+            energy, forces = fourier[:2]
+            virial = fourier[2] if len(fourier) == 3 else None
+        else:
+            if self._params.device != device:
+                self._params = self._params.to(device=device)
+            standard = self._dftd3(
+                positions,
+                numbers,
+                *self._damping,
+                s6=self._s6,
+                s5_smoothing_on=self._smoothing_on,
+                s5_smoothing_off=self._smoothing_off,
+                d3_params=self._params,
+                cell=cell,
+                neighbor_list=pairs,
+                neighbor_ptr=pointer,
+                unit_shifts=shifts,
+                compute_virial=compute_virial,
+            )
+            energy, forces = standard[:2]
+            virial = standard[3] if len(standard) == 4 else None
+
+        # The kernels return -dE/dstrain. ASE uses tensile-positive stress.
+        stress = None if virial is None or volume is None else virial[0].cpu().numpy() * (-units.Hartree / volume)
+        return energy.item() * units.Hartree, forces.cpu().numpy() * (units.Hartree / units.Bohr), stress
