@@ -9,6 +9,7 @@ from importlib.metadata import PackageNotFoundError, version
 import numpy as np
 import torch
 
+from . import _compat
 from .config import clear_cache
 from .utils.io import get_available_pretrained_models, load_model
 
@@ -25,6 +26,8 @@ float_th = torch.float32
 
 int_np = np.int32
 int_th = torch.int32
+
+_compat.prepare_import("torch_geometric")
 
 # Training entry points re-exported at the top level for convenience.
 # Imported after the dtype defs above because the training module pulls in

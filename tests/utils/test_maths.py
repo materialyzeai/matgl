@@ -104,6 +104,18 @@ def test_scatter_mean():
     assert torch.allclose(out, expected)
 
 
+def test_scatter_gradients_with_empty_group():
+    """Repeated indices and empty groups must give the same gradients in eager and scripted mode."""
+    x = torch.tensor([[1.0, 2.0, 3.0]], dtype=torch.float64, requires_grad=True)
+    indices = torch.tensor([0, 0, 2])
+    total = scatter_add(x, indices, dim_size=3, dim=1)
+    mean = scatter_mean(x, indices, dim_size=3, dim=1)
+    torch.testing.assert_close(total, x.new_tensor([[3.0, 0.0, 3.0]]))
+    torch.testing.assert_close(mean, x.new_tensor([[1.5, 0.0, 3.0]]))
+    (total + mean).sum().backward()
+    torch.testing.assert_close(x.grad, x.new_tensor([[1.5, 1.5, 2.0]]))
+
+
 def test_binom():
     n = torch.tensor([4, 5, 6])
     k = torch.tensor([2, 3, 1])

@@ -150,6 +150,13 @@ def test_return_features(graph_MoS):
 # ---------------------------------------------------------------------------
 
 
+def test_unavailable_warp_uses_pyg_unless_explicitly_requested(monkeypatch):
+    monkeypatch.setattr("matgl.models._tensornet._warp_available", False)
+    assert not TensorNet(element_types=("Si",))._use_warp
+    with pytest.raises(ImportError, match="use_warp=False"):
+        TensorNet(element_types=("Si",), use_warp=True)
+
+
 def _skip_if_no_warp():
     if not _warp_available:
         pytest.skip("Warp tests require nvalchemiops to be installed.")

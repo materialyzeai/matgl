@@ -1,19 +1,25 @@
 from __future__ import annotations
 
+from importlib.util import find_spec
+
 import numpy as np
 import pytest
 import torch
 from ase import Atoms
 from ase.build import bulk
 
-ts = pytest.importorskip("torch_sim", reason="torch-sim optional dependency required")
+if find_spec("torch_sim") is None:
+    pytest.skip("torch-sim optional dependency required", allow_module_level=True)
 
-from torch_sim.models.interface import validate_model_outputs  # noqa: E402
+from matgl.apps.pes import Potential
+from matgl.ext.ase import PESCalculator
+from matgl.ext.torch_sim import MatGLModel
+from matgl.models import QET, M3GNet, TensorNet
 
-from matgl.apps.pes import Potential  # noqa: E402
-from matgl.ext.ase import PESCalculator  # noqa: E402
-from matgl.ext.torch_sim import MatGLModel  # noqa: E402
-from matgl.models import QET, M3GNet, TensorNet  # noqa: E402
+# Import the MatGL adapter first for TorchSim 0.6 on PyTorch without TorchScript.
+# isort: split
+import torch_sim as ts
+from torch_sim.models.interface import validate_model_outputs
 
 
 def _potential(*, stresses: bool = True) -> Potential:

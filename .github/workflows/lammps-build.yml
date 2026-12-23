@@ -38,6 +38,12 @@ on:
       - ".github/workflows/lammps-build.yml"
   workflow_dispatch:
 
+# These integration tests generate a torch::jit::load artifact for the C++
+# pair style. Exercise the last TorchScript release here, while the normal
+# Python test matrix continues to install the latest PyTorch.
+env:
+  TORCHSCRIPT_TEST_VERSION: "2.15.0"
+
 jobs:
   build_pair_matgl_cpu:
     name: pair_matgl (CPU)
@@ -174,8 +180,7 @@ jobs:
           export PATH="$HOME/.local/bin:$PATH"
           cd matgl
           uv venv --python 3.12
-          uv pip install -e .
-          uv pip install pytest
+          uv pip install -e . pytest "torch==${TORCHSCRIPT_TEST_VERSION}"
 
       - name: Drop ML-MATGL sources into LAMMPS src/
         # LAMMPS' style-header generator only scans top-level src/*.h plus
@@ -246,7 +251,7 @@ jobs:
           export LD_LIBRARY_PATH="${LIBTORCH}/lib:${LD_LIBRARY_PATH:-}"
           export MATGL_LAMMPS_BIN="${GITHUB_WORKSPACE}/lammps_build/lmp"
           cd matgl
-          uv run pytest tests/ext/test_lammps_run.py -v \
+          uv run --no-sync pytest tests/ext/test_lammps_run.py -v \
             --basetemp="${GITHUB_WORKSPACE}/pytest_tmp"
 
       - name: Upload artifacts on failure
@@ -410,8 +415,7 @@ jobs:
           export PATH="$HOME/.local/bin:$PATH"
           cd matgl
           uv venv --python 3.12
-          uv pip install -e .
-          uv pip install pytest
+          uv pip install -e . pytest "torch==${TORCHSCRIPT_TEST_VERSION}"
 
       - name: Drop ML-MATGL-KOKKOS sources into LAMMPS src/KOKKOS/
         # src/KOKKOS/ is a *standard* LAMMPS package directory, always
@@ -489,7 +493,7 @@ jobs:
           export LD_LIBRARY_PATH="${LIBTORCH}/lib:${LD_LIBRARY_PATH:-}"
           export MATGL_LAMMPS_BIN="${GITHUB_WORKSPACE}/lammps_build/lmp"
           cd matgl
-          uv run pytest tests/ext/test_lammps_run.py -v \
+          uv run --no-sync pytest tests/ext/test_lammps_run.py -v \
             --basetemp="${GITHUB_WORKSPACE}/pytest_tmp"
 
       - name: Upload artifacts on failure
@@ -623,8 +627,7 @@ jobs:
           export PATH="$HOME/.local/bin:$PATH"
           cd matgl
           uv venv --python 3.12
-          uv pip install -e .
-          uv pip install pytest
+          uv pip install -e . pytest "torch==${TORCHSCRIPT_TEST_VERSION}"
 
       - name: Drop ML-MATGL-KOKKOS sources into LAMMPS src/KOKKOS/
         # src/KOKKOS/ is a *standard* LAMMPS package directory, always
@@ -699,7 +702,7 @@ jobs:
           export LD_LIBRARY_PATH="${LIBTORCH}/lib:${LD_LIBRARY_PATH:-}"
           export MATGL_LAMMPS_BIN="${GITHUB_WORKSPACE}/lammps_build/lmp"
           cd matgl
-          uv run pytest tests/ext/test_lammps_run.py -v \
+          uv run --no-sync pytest tests/ext/test_lammps_run.py -v \
             --basetemp="${GITHUB_WORKSPACE}/pytest_tmp"
 
       - name: Upload artifacts on failure

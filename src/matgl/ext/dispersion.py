@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 import math
+from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 import torch
 from ase import units
+from ase.neighborlist import first_neighbors, neighbor_list
+
+from matgl._compat import require_tensor_list_schema
+from matgl.config import MATGL_CACHE
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -15,19 +20,49 @@ if TYPE_CHECKING:
     from ase import Atoms
     from nvalchemiops.torch.interactions.dispersion import D3Parameters, FourierD3Parameters
 
+# BJ presets from simple-dftd3 v1.3.0, in (a1, a2, s8) order.
+_BJ_PRESETS = {
+    "b3lyp": (0.3981, 4.4211, 1.9889),
+    "pbe": (0.4289, 4.4407, 0.7875),
+    "pbe0": (0.4145, 4.8593, 1.2177),
+    "r2scan": (0.49484001, 5.73083694, 0.78981345),
+}
+# The Orb asset matches the Grimme D3 archive parsed with the Toolkit-Ops example.
+_D3_TABLE_URL = (
+    "https://raw.githubusercontent.com/orbital-materials/orb-models/d5afa3559dc48e74494c6e96c84bc6d647d3f359/"
+    "orb_models/forcefield/inference/dftd3_parameters.pt"
+)
+_D3_TABLE_SHA256 = "dbf929ab221dae946815783f7df4b62b43f2376d02ee504c5a8ee72a4853dddf"
+
+
+def _load_default_d3_tables() -> Mapping[str, torch.Tensor]:
+    try:
+        return torch.hub.load_state_dict_from_url(
+            _D3_TABLE_URL,
+            model_dir=str(MATGL_CACHE),
+            file_name=f"dftd3-{_D3_TABLE_SHA256}.pt",
+            map_location="cpu",
+            check_hash=True,
+            weights_only=True,
+            progress=False,
+        )
+    except (OSError, RuntimeError) as exc:
+        raise RuntimeError("Unable to load the default DFT-D3 tables. Pass a local file via d3_params.") from exc
+
 
 class DFTD3:
     """Add a standard or periodic particle-mesh DFT-D3(BJ) correction to a PESCalculator."""
 
     def __init__(
         self,
-        d3_params: D3Parameters | Mapping[str, torch.Tensor],
+        d3_params: D3Parameters | Mapping[str, torch.Tensor] | str | Path | None = None,
         *,
-        a1: float,
-        a2: float,
-        s8: float,
-        cutoff: float,
-        s6: float = 1.0,
+        functional: str | None = None,
+        a1: float | None = None,
+        a2: float | None = None,
+        s8: float | None = None,
+        cutoff: float | None = None,
+        s6: float | None = None,
         method: Literal["standard", "fourier"] = "standard",
         smoothing_on: float | None = None,
         mesh_spacing: float | None = None,
@@ -36,31 +71,50 @@ class DFTD3:
         """Configure dispersion with functional-specific BJ damping parameters.
 
         Args:
-            d3_params: ALCHEMI Toolkit-Ops D3Parameters or reference tensors keyed by
-                ``rcov``, ``r4r2``, ``c6ab`` and ``cn_ref``, in atomic units.
+            d3_params: Reference tables in atomic units. Accepts Toolkit-Ops D3Parameters,
+                a mapping keyed by ``rcov``, ``r4r2``, ``c6ab`` and ``cn_ref``, or a path
+                to a PyTorch file containing that mapping. Defaults to cached Grimme tables,
+                downloaded to the MatGL cache on first use.
+            functional: Case-insensitive BJ preset for PBE, PBE0, r2SCAN, or B3LYP.
+                Supply either a functional or explicit ``a1``, ``a2``, and ``s8``.
             a1: Dimensionless BJ damping coefficient.
             a2: BJ damping length in Bohr.
             s8: C8 scaling factor.
-            cutoff: Neighbor radius in Å. In standard mode it applies to the dispersion
-                and coordination-number sums. In Fourier mode it applies only to
-                coordination numbers.
-            s6: C6 scaling factor.
+            cutoff: Neighbor radius in Å. Standard D3 defaults to 25 Å for the dispersion
+                and coordination-number sums. Fourier D3 defaults to 6 Å for coordination numbers.
+            s6: C6 scaling factor. Defaults to 1.0 for explicit damping parameters and presets.
             method: Standard real-space D3 or Fourier D3 for fully periodic cells.
             smoothing_on: Optional start of the standard D3 switching interval in Å.
                 The switch reaches zero at ``cutoff``. Requires ALCHEMI Toolkit-Ops 0.4.0 or newer.
-            mesh_spacing: Target Fourier mesh spacing in Å.
-            mesh_dimensions: Fixed Fourier mesh dimensions. Supply exactly one of
-                ``mesh_spacing`` and ``mesh_dimensions`` for Fourier D3.
+            mesh_spacing: Target Fourier mesh spacing in Å. Defaults to 0.5 Å when using Fourier D3
+                without fixed mesh dimensions.
+            mesh_dimensions: Fixed Fourier mesh dimensions, as an alternative to ``mesh_spacing``.
         """
         if method not in ("standard", "fourier"):
             raise ValueError("DFT-D3 method must be 'standard' or 'fourier'.")
+        if cutoff is None:
+            cutoff = 6.0 if method == "fourier" else 25.0
         if not math.isfinite(cutoff) or cutoff <= 0:
             raise ValueError("DFT-D3 cutoff must be finite and positive.")
+        if functional is not None:
+            if any(value is not None for value in (a1, a2, s6, s8)):
+                raise ValueError("Choose a DFT-D3 functional preset or explicit damping coefficients.")
+            name = functional.strip().casefold()
+            if name not in _BJ_PRESETS:
+                available = ", ".join(_BJ_PRESETS)
+                raise ValueError(f"Unknown DFT-D3 functional {functional!r}. Available presets are {available}.")
+            a1, a2, s8 = _BJ_PRESETS[name]
+        elif a1 is None or a2 is None or s8 is None:
+            raise ValueError("DFT-D3 requires a functional preset or all of a1, a2, and s8.")
+        if s6 is None:
+            s6 = 1.0
         if not all(map(math.isfinite, (a1, a2, s6, s8))):
             raise ValueError("DFT-D3 damping and scaling parameters must be finite.")
         if method == "fourier":
-            if (mesh_spacing is None) == (mesh_dimensions is None):
-                raise ValueError("Fourier DFT-D3 requires exactly one of mesh_spacing and mesh_dimensions.")
+            if mesh_spacing is not None and mesh_dimensions is not None:
+                raise ValueError("Fourier DFT-D3 accepts either mesh_spacing or mesh_dimensions.")
+            if mesh_dimensions is None and mesh_spacing is None:
+                mesh_spacing = 0.5
             if smoothing_on is not None:
                 raise ValueError("smoothing_on is only available for standard DFT-D3.")
         elif mesh_spacing is not None or mesh_dimensions is not None:
@@ -72,12 +126,17 @@ class DFTD3:
 
         try:
             from nvalchemiops.torch.interactions.dispersion import D3Parameters, dftd3
-
-            from matgl.ext._alchmtk import _safe_nl
         except ImportError as exc:
             raise ImportError("DFT-D3 requires nvalchemi-toolkit-ops. Install MatGL with the 'ops' extra.") from exc
 
-        self._neighbor_list = _safe_nl
+        try:
+            require_tensor_list_schema()
+        except ImportError:
+            self._neighbor_list = None
+        else:
+            from matgl.ext._alchmtk import _safe_nl
+
+            self._neighbor_list = _safe_nl
         self._dftd3 = dftd3
         if smoothing_on is not None:
             from nvalchemiops import __version__ as ops_version
@@ -94,13 +153,18 @@ class DFTD3:
             self._fourier_dftd3 = fourier_dftd3
             self._fourier_parameter_type = FourierD3Parameters
 
-        params = (
-            d3_params
-            if isinstance(d3_params, D3Parameters)
-            else D3Parameters(
-                rcov=d3_params["rcov"], r4r2=d3_params["r4r2"], c6ab=d3_params["c6ab"], cn_ref=d3_params["cn_ref"]
+        if isinstance(d3_params, D3Parameters):
+            params = d3_params
+        else:
+            if d3_params is None:
+                tables = _load_default_d3_tables()
+            elif isinstance(d3_params, (str, Path)):
+                tables = torch.load(Path(d3_params).expanduser(), map_location="cpu", weights_only=True)
+            else:
+                tables = d3_params
+            params = D3Parameters(
+                rcov=tables["rcov"], r4r2=tables["r4r2"], c6ab=tables["c6ab"], cn_ref=tables["cn_ref"]
             )
-        )
         self._params = params.to(device="cpu")
         supported = (self._params.rcov > 0) & (self._params.r4r2 > 0)
         supported &= torch.isfinite(self._params.rcov) & torch.isfinite(self._params.r4r2)
@@ -159,9 +223,17 @@ class DFTD3:
 
         # The dispersion cutoff is independent of the ML potential's graph cutoff.
         # Build in Å so the neighbor buffer uses the same density units as MatGL's other converters.
-        pairs, pointer, shifts, _ = self._neighbor_list(
-            positions=positions.float(), cutoff=self._cutoff, cell=None if cell is None else cell.float(), pbc=pbc
-        )
+        if self._neighbor_list is None:
+            # Older PyTorch can run both D3 kernels, but cannot register the
+            # Toolkit-Ops neighbor list. ASE returns pairs sorted by source.
+            i, j, offsets = neighbor_list("ijS", atoms, self._cutoff)
+            pairs = torch.as_tensor(np.stack((i, j)), dtype=torch.int32, device=device)
+            pointer = torch.as_tensor(first_neighbors(len(atoms), i), dtype=torch.int32, device=device)
+            shifts = torch.as_tensor(offsets, dtype=torch.int32, device=device) if periodic else None
+        else:
+            pairs, pointer, shifts, _ = self._neighbor_list(
+                positions=positions.float(), cutoff=self._cutoff, cell=None if cell is None else cell.float(), pbc=pbc
+            )
         positions = positions / units.Bohr
         cell = None if cell is None else cell.unsqueeze(0) / units.Bohr
         cutoff = self._cutoff / units.Bohr

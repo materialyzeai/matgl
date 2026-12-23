@@ -487,11 +487,11 @@ def create_lammps_model(args: argparse.Namespace) -> int:
             ``device``, ``no_script``.
 
     Returns:
-        ``0`` on success, ``1`` if the underlying potential is unsupported.
+        ``0`` on success, ``1`` if TorchScript is unavailable for scripted export.
     """
     # Lazy import keeps the CLI responsive when this subcommand isn't used and
     # avoids dragging the export-only deps onto the import path.
-    from matgl.ext.lammps import LAMMPSMatGLModel
+    from matgl.ext.lammps import TorchScriptUnavailableError, export_lammps_model
 
     dtype_map = {"float32": torch.float32, "float64": torch.float64}
     dtype = dtype_map[args.dtype]
@@ -503,15 +503,15 @@ def create_lammps_model(args: argparse.Namespace) -> int:
     if args.device != "cpu":
         potential.to(args.device)
 
-    wrapper = LAMMPSMatGLModel(potential=potential, dtype=dtype)  # type:ignore[arg-type]
-    wrapper.eval()
+    try:
+        wrapper = export_lammps_model(potential, args.outfile, dtype=dtype, script=not args.no_script)
+    except TorchScriptUnavailableError as exc:
+        logger.error("%s", exc)
+        return 1
 
     if args.no_script:
-        torch.save(wrapper, args.outfile)
         print(f"Wrote eager wrapper (NOT TorchScript-compiled) to {args.outfile}")
     else:
-        scripted = torch.jit.script(wrapper)
-        scripted.save(args.outfile)
         print(f"Wrote scripted LAMMPS-MatGL artifact to {args.outfile}")
 
     print("  r_max     :", wrapper.r_max)

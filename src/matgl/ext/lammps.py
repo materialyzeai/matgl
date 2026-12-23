@@ -44,6 +44,10 @@ __all__ = ["LAMMPSMatGLModel", "export_lammps_model"]
 _MAX_Z = 119
 
 
+class TorchScriptUnavailableError(RuntimeError):
+    """This PyTorch build cannot produce a TorchScript artifact for LAMMPS."""
+
+
 def _build_z_to_index(element_types: tuple[str, ...]) -> Tensor:
     """Build a length-_MAX_Z lookup buffer mapping atomic number -> internal index."""
     z_to_index = torch.full((_MAX_Z,), -1, dtype=torch.long)
@@ -553,12 +557,24 @@ def export_lammps_model(
 
     Returns:
         The wrapper instance (eager).
+
+    Raises:
+        TorchScriptUnavailableError: If scripted export was requested on a
+            PyTorch build without ``torch.jit.script``.
     """
+    script_model = getattr(torch.jit, "script", None)
+    if script and script_model is None:
+        raise TorchScriptUnavailableError(
+            "LAMMPS export requires torch.jit.script, removed in PyTorch 2.16. "
+            "Use a TorchScript-enabled build for C++ export. "
+            "script=False (--no-script) saves a Python-only checkpoint."
+        )
+
     wrapper = LAMMPSMatGLModel(potential=potential, dtype=dtype)
     wrapper.eval()
 
     if script:
-        scripted = torch.jit.script(wrapper)
+        scripted = script_model(wrapper)
         scripted.save(output_path)
     else:
         torch.save(wrapper, output_path)
