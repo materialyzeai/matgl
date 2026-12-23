@@ -17,6 +17,7 @@ import torch
 from torch import nn
 
 import matgl
+from matgl._compat import require_tensor_list_schema
 from matgl.config import DEFAULT_ELEMENTS
 from matgl.graph._compute import compute_pair_vector_and_distance
 from matgl.layers import (
@@ -36,6 +37,7 @@ from matgl.utils.maths import decompose_tensor, scatter_add, tensor_norm
 from ._core import MatGLModel, _warn_feature_dict_kwarg
 
 try:
+    require_tensor_list_schema()
     from matgl.layers._embedding_warp import TensorEmbedding as TensorEmbeddingWarp
     from matgl.layers._graph_convolution_warp import TensorNetInteraction as TensorNetInteractionWarp
     from matgl.ops import fn_tensor_norm3, graph_transform
@@ -155,8 +157,8 @@ class TensorNet(MatGLModel):
 
         if use_warp and not _warp_available:
             raise ImportError(
-                "use_warp=True but nvalchemi-toolkit-ops is not installed. "
-                "Install it or pass use_warp=False to use the plain PyG backend."
+                "use_warp=True requires compatible PyTorch and nvalchemi-toolkit-ops builds. "
+                "Pass use_warp=False to use the plain PyG backend."
             )
         self._use_warp = _warp_available if use_warp is None else use_warp
 

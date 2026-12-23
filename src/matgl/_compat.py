@@ -1,4 +1,4 @@
-"""Import PyG and TorchSim on PyTorch builds without TorchScript."""
+"""PyTorch feature checks for optional kernels and TorchScript dependencies."""
 
 from __future__ import annotations
 
@@ -7,6 +7,20 @@ from importlib import import_module
 from typing import Any
 
 import torch
+
+
+def require_tensor_list_schema() -> None:
+    """Avoid partially registering Warp operators on unsupported PyTorch builds."""
+
+    def tensor_list(x: torch.Tensor) -> list[torch.Tensor]:
+        return [x]
+
+    # PyTorch 2.5 and 2.6 only accept typing.List in custom operator schemas.
+    try:
+        torch.library.infer_schema(tensor_list, mutates_args=())
+    except (AttributeError, ValueError) as exc:
+        raise ImportError("These Warp operators require tensor list support in torch.library.") from exc
+
 
 # PyG 2.8 (pyg-team/pytorch_geometric#10979) and TorchSim 0.6 decorate
 # these objects at import time. They also work as ordinary Python objects.

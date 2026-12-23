@@ -9,7 +9,9 @@ from typing import TYPE_CHECKING, Literal
 import numpy as np
 import torch
 from ase import units
+from ase.neighborlist import first_neighbors, neighbor_list
 
+from matgl._compat import require_tensor_list_schema
 from matgl.config import MATGL_CACHE
 
 if TYPE_CHECKING:
@@ -124,12 +126,17 @@ class DFTD3:
 
         try:
             from nvalchemiops.torch.interactions.dispersion import D3Parameters, dftd3
-
-            from matgl.ext._alchmtk import _safe_nl
         except ImportError as exc:
             raise ImportError("DFT-D3 requires nvalchemi-toolkit-ops. Install MatGL with the 'ops' extra.") from exc
 
-        self._neighbor_list = _safe_nl
+        try:
+            require_tensor_list_schema()
+        except ImportError:
+            self._neighbor_list = None
+        else:
+            from matgl.ext._alchmtk import _safe_nl
+
+            self._neighbor_list = _safe_nl
         self._dftd3 = dftd3
         if smoothing_on is not None:
             from nvalchemiops import __version__ as ops_version
@@ -216,9 +223,17 @@ class DFTD3:
 
         # The dispersion cutoff is independent of the ML potential's graph cutoff.
         # Build in Å so the neighbor buffer uses the same density units as MatGL's other converters.
-        pairs, pointer, shifts, _ = self._neighbor_list(
-            positions=positions.float(), cutoff=self._cutoff, cell=None if cell is None else cell.float(), pbc=pbc
-        )
+        if self._neighbor_list is None:
+            # Older PyTorch can run both D3 kernels, but cannot register the
+            # Toolkit-Ops neighbor list. ASE returns pairs sorted by source.
+            i, j, offsets = neighbor_list("ijS", atoms, self._cutoff)
+            pairs = torch.as_tensor(np.stack((i, j)), dtype=torch.int32, device=device)
+            pointer = torch.as_tensor(first_neighbors(len(atoms), i), dtype=torch.int32, device=device)
+            shifts = torch.as_tensor(offsets, dtype=torch.int32, device=device) if periodic else None
+        else:
+            pairs, pointer, shifts, _ = self._neighbor_list(
+                positions=positions.float(), cutoff=self._cutoff, cell=None if cell is None else cell.float(), pbc=pbc
+            )
         positions = positions / units.Bohr
         cell = None if cell is None else cell.unsqueeze(0) / units.Bohr
         cutoff = self._cutoff / units.Bohr

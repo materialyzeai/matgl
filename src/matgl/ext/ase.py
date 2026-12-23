@@ -35,9 +35,11 @@ from pymatgen.core.structure import Molecule, Structure
 from pymatgen.io.ase import AseAtomsAdaptor
 from pymatgen.optimization.neighbors import find_points_in_spheres
 
+from matgl._compat import require_tensor_list_schema
 from matgl.graph.converters import GraphConverter
 
 try:
+    require_tensor_list_schema()
     from matgl.ext._alchmtk import neighbor_list_from_ase
 
     _alchmtk_available = True

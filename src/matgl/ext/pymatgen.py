@@ -8,9 +8,11 @@ import numpy as np
 import torch
 from pymatgen.core import Element
 
+from matgl._compat import require_tensor_list_schema
 from matgl.graph.converters import GraphConverter
 
 try:
+    require_tensor_list_schema()
     from matgl.ext._alchmtk import neighbor_list_from_molecule, neighbor_list_from_structure
 
     _alchmtk_available = True

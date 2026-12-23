@@ -62,7 +62,18 @@ def potential():
     return Potential(model=model).double().eval()
 
 
-def test_standard_d3_molecule(potential, d3_tables):
+@pytest.fixture(params=["default", "ase"])
+def neighbor_backend(request, monkeypatch):
+    """Exercise the same numerical references when list-based custom ops are unavailable."""
+    if request.param == "ase":
+
+        def unavailable():
+            raise ImportError("No tensor list support")
+
+        monkeypatch.setattr(dispersion_module, "require_tensor_list_schema", unavailable)
+
+
+def test_standard_d3_molecule(potential, d3_tables, neighbor_backend):
     pytest.importorskip("nvalchemiops.torch.interactions.dispersion")
     reference = PESCalculator(potential)
     corrected = PESCalculator(potential, dispersion=DFTD3(d3_tables, cutoff=8.0, **DAMPING))
@@ -215,7 +226,7 @@ def test_fourier_d3_default_settings_match_explicit(d3_tables):
 
 
 @pytest.mark.parametrize("method", ["standard", "fourier"])
-def test_pes_d3_displaced_diamond_against_simple_dftd3(potential, carbon_tables, monkeypatch, method):
+def test_pes_d3_displaced_diamond_against_simple_dftd3(potential, carbon_tables, monkeypatch, method, neighbor_backend):
     _require_d3(method)
     monkeypatch.setattr(dispersion_module, "_load_default_d3_tables", lambda: carbon_tables)
     atoms = bulk("C", "diamond", a=3.57, cubic=True)

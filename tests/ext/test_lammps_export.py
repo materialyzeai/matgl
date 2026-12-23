@@ -256,6 +256,22 @@ def test_lammps_cli_without_torchscript(monkeypatch, tmp_path, caplog):
     assert isinstance(torch.load(artifact, weights_only=False), LAMMPSMatGLModel)
 
 
+def test_lammps_compilation_error_is_preserved(monkeypatch, tmp_path):
+    """A compiler error must reach the caller without writing an eager fallback."""
+    potential, _ = _build_tensornet_potential()
+    artifact = tmp_path / "model.pt"
+
+    def reject_model(wrapper):
+        assert isinstance(wrapper, LAMMPSMatGLModel)
+        assert not wrapper.training
+        raise RuntimeError("unsupported model operation")
+
+    monkeypatch.setattr(torch.jit, "script", reject_model, raising=False)
+    with pytest.raises(RuntimeError, match="unsupported model operation"):
+        export_lammps_model(potential, str(artifact))
+    assert not artifact.exists()
+
+
 def test_virials_match_stress_volume(tiny_potential, mo_s_supercell):
     """Wrapper virials = Potential stresses * volume / unit_factor.
 

@@ -262,12 +262,13 @@ Install the extra:
 pip install matgl[ops]
 ```
 
-Once installed, every newly constructed `TensorNet` / `QET` autodetects Warp and uses it:
+New `TensorNet` and `QET` models use Warp when the installed PyTorch build supports its custom operators.
+Otherwise they use the PyG implementation.
 
 ```python
 from matgl.models import TensorNet
 
-# Warp is used automatically when nvalchemi-toolkit-ops is importable.
+# Select Warp automatically on compatible builds.
 model = TensorNet(element_types=("H", "C", "N", "O"))
 
 # Force the plain PyG implementation for debugging / parity tests.
@@ -275,7 +276,7 @@ model_pyg = TensorNet(element_types=("H", "C", "N", "O"), use_warp=False)
 ```
 
 A loaded pre-trained `Potential` works the same way — `matgl.load_model("TensorNet-PES-MatPES-r2SCAN-2025.2")` will
-use Warp kernels under the hood whenever the extra is present, with no code change in `PESCalculator` /
+use Warp kernels when available, with no code change in `PESCalculator` /
 `MolecularDynamics` / `Relaxer`. Warp requires an NVIDIA GPU at run time; on CPU-only or non-CUDA devices, leave
 the extra uninstalled (or pass `use_warp=False`) and use the JAX path below instead.
 
@@ -285,6 +286,8 @@ With `matgl[ops]`, `PESCalculator` can add two-body DFT-D3(BJ) to a potential's 
 forces, and periodic stress. Standard D3 supports molecules and periodic systems, including
 slabs. The particle-mesh Fourier method requires 3D periodicity and `nvalchemi-toolkit-ops>=0.5.0`.
 Both dispersion methods run on CPU or CUDA. Dispersion-corrected Hessians are unavailable.
+On PyTorch builds that cannot register the Toolkit-Ops neighbor list (including 2.5 and 2.6),
+ASE constructs the neighbor list on CPU. Toolkit-Ops still evaluates D3 on the selected device.
 
 The [graphite and diamond notebook](examples/DFT-D3%20Dispersion%20in%20Graphite%20and%20Diamond.ipynb)
 compares both methods with a pretrained TensorNet potential, plots how the D3 energy changes
