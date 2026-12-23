@@ -182,7 +182,7 @@ class PESCalculator(Calculator):
         use_voigt: bool = False,
         total_charge: torch.Tensor | None = None,
         ext_pot: torch.Tensor | None = None,
-        dispersion: DFTD3 | None = None,
+        dispersion: DFTD3 | str | None = None,
         **kwargs,
     ):
         """Init PESCalculator with a Potential from matgl.
@@ -199,7 +199,8 @@ class PESCalculator(Calculator):
                 from Atoms.info or the sum of atoms.get_initial_charges().
             ext_pot (tensor): external potential applied to atoms, shape (Natoms,), consumed by
                 charge-conditioned potentials.
-            dispersion (DFTD3): Optional two-body DFT-D3(BJ) correction to the energy, forces and stress.
+            dispersion: Optional DFTD3 correction or a functional name such as ``"pbe"`` for
+                standard DFT-D3(BJ) with default settings.
             **kwargs: Kwargs pass through to super().__init__().
         """
         super().__init__(**kwargs)
@@ -210,7 +211,6 @@ class PESCalculator(Calculator):
         self.compute_charge = potential.calc_charge
         if dispersion is not None and self.compute_hessian:
             raise ValueError("PESCalculator does not support Hessians with DFT-D3 dispersion.")
-        self.dispersion = dispersion
 
         # Handle stress unit conversion
         if stress_unit == "eV/A3":
@@ -243,6 +243,11 @@ class PESCalculator(Calculator):
         self.use_voigt = use_voigt
         self.total_charge = total_charge
         self.ext_pot = ext_pot
+        if isinstance(dispersion, str):
+            from matgl.ext.dispersion import DFTD3
+
+            dispersion = DFTD3(functional=dispersion)
+        self.dispersion = dispersion
         self._atoms2graph = Atoms2Graph(self.element_types, self.cutoff)
 
     def calculate(  # type:ignore[override]
