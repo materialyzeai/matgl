@@ -190,9 +190,8 @@ def scatter_add(x: torch.Tensor, idx_i: torch.Tensor, dim_size: int, dim: int = 
     return _scatter_add(x, idx_i, dim_size, dim)
 
 
-@torch.jit.script
 def _scatter_add(x: torch.Tensor, idx_i: torch.Tensor, dim_size: int, dim: int = 0) -> torch.Tensor:
-    """Sum over values with the same indices (jit-compiled implementation).
+    """Sum over values with the same indices.
 
     Implementation taken from Schnetpack2.0
     (https://github.com/atomistic-machine-learning/schnetpack in
@@ -233,7 +232,6 @@ def scatter_mean(
     return _scatter_mean(x, idx_i, dim_size, dim)
 
 
-@torch.jit.script
 def _scatter_mean(
     x: torch.Tensor,
     idx_i: torch.Tensor,
