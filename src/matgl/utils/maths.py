@@ -14,6 +14,9 @@ from scipy.special import spherical_jn
 
 import matgl
 
+# Keep the original scripted kernels where available. PyTorch 2.16 removed torch.jit.script.
+_script_if_available = getattr(torch.jit, "script", lambda fn: fn)
+
 # Precomputed Spherical Bessel function roots in a 2D array with dimension [128, 128]. The n-th (0-based index) root of
 # order l Spherical Bessel function is the `[l, n]` entry.
 SPHERICAL_BESSEL_ROOTS = torch.tensor(np.load(Path(__file__).parent / "sb_roots.npy"), dtype=matgl.float_th)
@@ -190,9 +193,9 @@ def scatter_add(x: torch.Tensor, idx_i: torch.Tensor, dim_size: int, dim: int = 
     return _scatter_add(x, idx_i, dim_size, dim)
 
 
-@torch.jit.script
+@_script_if_available
 def _scatter_add(x: torch.Tensor, idx_i: torch.Tensor, dim_size: int, dim: int = 0) -> torch.Tensor:
-    """Sum over values with the same indices (jit-compiled implementation).
+    """Sum over values with the same indices.
 
     Implementation taken from Schnetpack2.0
     (https://github.com/atomistic-machine-learning/schnetpack in
@@ -233,7 +236,7 @@ def scatter_mean(
     return _scatter_mean(x, idx_i, dim_size, dim)
 
 
-@torch.jit.script
+@_script_if_available
 def _scatter_mean(
     x: torch.Tensor,
     idx_i: torch.Tensor,

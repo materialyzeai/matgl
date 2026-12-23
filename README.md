@@ -116,6 +116,10 @@ pip install matgl[ops]    # NVIDIA Warp kernels for TensorNet/QET (NVIDIA GPU, t
 pip install matgl[jax]    # JAX/XLA inference for TensorNet/QET (CPU / CUDA / Apple Silicon)
 ```
 
+On PyTorch 2.16 with PyG 2.8, import `matgl` before `torch_geometric`. MatGL handles the
+removed TorchScript decorators when it imports PyG. For TorchSim 0.6, import
+`from matgl.ext.torch_sim import MatGLModel` before `import torch_sim`.
+
 ## LAMMPS support
 
 MatGL ships a native LAMMPS `pair_style matgl` that evaluates a TorchScript-compiled MatGL **TensorNet** or
@@ -123,6 +127,9 @@ MatGL ships a native LAMMPS `pair_style matgl` that evaluates a TorchScript-comp
 and a Kokkos GPU/host variant (`pair_style matgl/kk`). Export a LAMMPS-loadable model from a pre-trained TensorNet
 or M3GNet with `mgl create-lammps-model`. Build and usage instructions, the input-deck syntax, and current
 limitations are in [`lammps/README.md`](lammps/README.md).
+
+The C++ pair style requires a TorchScript artifact. Export it with a PyTorch build that provides
+`torch.jit.script`, which PyTorch 2.16 removed. The `--no-script` option writes a Python-only checkpoint.
 
 ## Docker images
 

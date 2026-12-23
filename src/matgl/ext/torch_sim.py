@@ -14,9 +14,11 @@ import torch
 from ase.data import atomic_numbers
 from torch_geometric.data import Batch
 
+from matgl._compat import prepare_import
 from matgl.utils.constants import EV_PER_ANG3_TO_GPA
 
 try:
+    prepare_import("torch_sim")
     from torch_sim.models.interface import ModelInterface
     from torch_sim.neighbors import torchsim_nl
 except ImportError as exc:  # pragma: no cover

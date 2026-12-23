@@ -21,9 +21,9 @@ energy in eV, forces in eV/Angstrom, and stress in eV/Angstrom^3:
 
 ```python
 import matgl
-import torch_sim as ts
 from ase.build import bulk
 from matgl.ext.torch_sim import MatGLModel
+import torch_sim as ts
 
 potential = matgl.load_model("TensorNet-PES-MatPES-PBE-2025.2")
 model = MatGLModel(potential)

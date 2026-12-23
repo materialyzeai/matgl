@@ -15,8 +15,9 @@ from pymatgen.core import Lattice, Structure
 from pymatgen.optimization.neighbors import find_points_in_spheres
 
 import matgl
+from matgl import cli
 from matgl.apps.pes import Potential
-from matgl.ext.lammps import LAMMPSMatGLModel
+from matgl.ext.lammps import LAMMPSMatGLModel, TorchScriptUnavailableError, export_lammps_model
 from matgl.ext.pymatgen import Structure2Graph
 from matgl.models import M3GNet, TensorNet
 
@@ -213,29 +214,46 @@ def test_ghost_mask_partitions_energy(tiny_potential, mo_s_supercell):
     assert torch.allclose(e_split.detach(), out_full["total_energy_local"].detach(), atol=1e-5, rtol=1e-5)
 
 
-def test_torchscript_round_trip(tiny_potential, mo_s_supercell, tmp_path):
-    """Scripted module saves, reloads, and matches eager outputs to fp precision."""
+@pytest.mark.parametrize("script", [False, True])
+def test_lammps_export_round_trip(tiny_potential, mo_s_supercell, tmp_path, script):
+    """Both checkpoint formats must reproduce energies, forces and virials."""
     potential, element_types = tiny_potential
     structure = mo_s_supercell
     cutoff = 4.0
     dtype = torch.float32
 
-    wrapper = LAMMPSMatGLModel(potential=potential, dtype=dtype)
-    wrapper.eval()
-
-    scripted = torch.jit.script(wrapper)
     artifact = tmp_path / "model.pt"
-    scripted.save(str(artifact))
-    reloaded = torch.jit.load(str(artifact))
+    if script and not hasattr(torch.jit, "script"):
+        with pytest.raises(TorchScriptUnavailableError, match=r"torch\.jit\.script"):
+            export_lammps_model(potential, str(artifact))
+        assert not artifact.exists()
+        return
+
+    wrapper = export_lammps_model(potential, str(artifact), dtype=dtype, script=script)
+    reloaded = torch.jit.load(str(artifact)) if script else torch.load(artifact, weights_only=False)
 
     pos, eidx, ushifts, cell, z, local = _build_lammps_inputs(structure, element_types, cutoff, dtype)
 
     out_eager = wrapper(pos, eidx, ushifts, cell, z, local, True)
-    out_script = reloaded(pos, eidx, ushifts, cell, z, local, True)
+    out_reloaded = reloaded(pos, eidx, ushifts, cell, z, local, True)
 
     for key in ("total_energy_local", "node_energy", "forces", "virials"):
-        diff = (out_eager[key].detach() - out_script[key].detach()).abs().max().item()
+        diff = (out_eager[key].detach() - out_reloaded[key].detach()).abs().max().item()
         assert diff < 1e-5, f"{key} max abs diff = {diff}"
+
+
+def test_lammps_cli_without_torchscript(monkeypatch, tmp_path, caplog):
+    """A request for a C++ artifact must never silently write a Python checkpoint."""
+    potential, _ = _build_tensornet_potential()
+    monkeypatch.setattr(cli, "_load_potential", lambda name: potential)
+    monkeypatch.delattr(torch.jit, "script", raising=False)
+    artifact = tmp_path / "model.pt"
+    args = ["create-lammps-model", "-m", "local", "-o", str(artifact)]
+    assert cli.main(args) == 1
+    assert "torch.jit.script" in caplog.text
+    assert not artifact.exists()
+    assert cli.main([*args, "--no-script"]) == 0
+    assert isinstance(torch.load(artifact, weights_only=False), LAMMPSMatGLModel)
 
 
 def test_virials_match_stress_volume(tiny_potential, mo_s_supercell):

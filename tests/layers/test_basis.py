@@ -202,6 +202,8 @@ def test_smooth_sbf_functional_follows_input_device_and_dtype(scripted):
     CPU makes the arithmetic raise a device-mismatch error, so this guards the
     fix without needing CUDA in CI.
     """
+    if scripted and not hasattr(torch.jit, "script"):
+        pytest.skip("This PyTorch build has no TorchScript compiler")
     fn = torch.jit.script(spherical_bessel_smooth) if scripted else spherical_bessel_smooth
     r = torch.linspace(0.3, 5.0, 17)
 
